@@ -539,10 +539,7 @@ mod tests {
     use crate::{BigIntConversionError, ParseSignedError, aliases::*};
     use alloc::string::ToString;
     use core::ops::Neg;
-    use ruint::{
-        BaseConvertError, ParseError,
-        aliases::{U0, U1, U128, U160, U256},
-    };
+    use ruint::aliases::{U0, U1, U128, U160, U256};
 
     // type U2 = Uint<2, 1>;
     type I96 = Signed<96, 2>;
@@ -652,13 +649,9 @@ mod tests {
                 let value = <$i_struct>::from_dec_str(&format!("+{unsigned}")).unwrap();
                 assert_eq!(value.into_sign_and_abs(), (Sign::Positive, unsigned));
 
-                let err = <$i_struct>::from_dec_str("invalid string").unwrap_err();
-                assert_eq!(
-                    err,
-                    ParseSignedError::Ruint(ParseError::BaseConvertError(
-                        BaseConvertError::InvalidDigit(18, 10)
-                    ))
-                );
+                let invalid = "invalid string";
+                let err = <$u_struct>::from_str_radix(invalid, 10).unwrap_err();
+                assert_eq!(<$i_struct>::from_dec_str(invalid), Err(ParseSignedError::Ruint(err)));
 
                 let err = <$i_struct>::from_dec_str(&format!("1{}", <$u_struct>::MAX)).unwrap_err();
                 assert_eq!(err, ParseSignedError::IntegerOverflow);
