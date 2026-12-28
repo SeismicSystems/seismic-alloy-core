@@ -848,7 +848,11 @@ impl DynSolValue {
             }
             Self::FixedArray(inner) | Self::Array(inner) => {
                 for val in inner {
-                    // Array elements are left-padded to 32 bytes.
+                    // Array elements are padded to 32 bytes like in the standard encoding.
+                    if let Some(word) = val.as_word() {
+                        buf.extend_from_slice(word.as_slice());
+                        continue;
+                    }
                     if let Some(padding_needed) = 32usize.checked_sub(val.abi_packed_encoded_size())
                     {
                         buf.extend(core::iter::repeat_n(0, padding_needed));
@@ -889,7 +893,8 @@ impl DynSolValue {
     /// See [`abi_encode_packed`](Self::abi_encode_packed) for more details.
     pub fn abi_packed_encoded_size(&self) -> usize {
         match self {
-            Self::Address(_) | Self::Function(_) => 20,
+            Self::Address(_) => 20,
+            Self::Function(_) => 24,
             Self::Bool(_) => 1,
             Self::String(s) => s.len(),
             Self::Bytes(b) => b.len(),
