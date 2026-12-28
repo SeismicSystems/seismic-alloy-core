@@ -384,10 +384,6 @@ impl<const BITS: usize, const LIMBS: usize> Signed<BITS, LIMBS> {
 
         let value = value.strip_prefix("0x").unwrap_or(value);
 
-        if value.len() > 64 {
-            return Err(ParseSignedError::IntegerOverflow);
-        }
-
         let abs = Uint::<BITS, LIMBS>::from_str_radix(value, 16)?;
         Self::checked_from_sign_and_abs(sign, abs).ok_or(ParseSignedError::IntegerOverflow)
     }
@@ -580,6 +576,35 @@ mod tests {
     }
 
     #[test]
+    fn unsigned_primitive_conversion() {
+        macro_rules! check {
+            ($unsigned:ty, $as_unsigned:ident) => {
+                assert_eq!(<$unsigned>::try_from(I8::MAX), Ok(127));
+                assert_eq!(I8::MAX.$as_unsigned(), 127);
+                assert_eq!(<$unsigned>::try_from(I8::MINUS_ONE), Err(BigIntConversionError));
+
+                let max = I256::try_from(<$unsigned>::MAX).unwrap();
+                assert_eq!(<$unsigned>::try_from(max), Ok(<$unsigned>::MAX));
+                assert_eq!(<$unsigned>::try_from(max + I256::ONE), Err(BigIntConversionError));
+            };
+        }
+
+        check!(u8, as_u8);
+        check!(u16, as_u16);
+        check!(u32, as_u32);
+        check!(u64, as_u64);
+        check!(usize, as_usize);
+
+        assert_eq!(u128::try_from(I0::ZERO), Ok(0));
+        assert_eq!(u128::try_from(I128::MAX), Ok(i128::MAX as u128));
+        assert_eq!(u128::try_from(I128::MIN), Err(BigIntConversionError));
+
+        let max = I256::try_from(u128::MAX).unwrap();
+        assert_eq!(u128::try_from(max), Ok(u128::MAX));
+        assert_eq!(u128::try_from(max + I256::ONE), Err(BigIntConversionError));
+    }
+
+    #[test]
     fn std_num_conversion() {
         // test conversion from basic types
 
@@ -634,6 +659,14 @@ mod tests {
     }
 
     #[test]
+    fn i128_conversion_bounds() {
+        assert_eq!(I8::try_from(-128i128), Ok(I8::MIN));
+        for value in [-129i128, -200, -256, i128::MIN] {
+            assert_eq!(I8::try_from(value), Err(BigIntConversionError), "{value}");
+        }
+    }
+
+    #[test]
     fn from_dec_str() {
         macro_rules! run_test {
             ($i_struct:ty, $u_struct:ty) => {
@@ -677,6 +710,27 @@ mod tests {
         run_test!(I160, U160);
         run_test!(I192, U192);
         run_test!(I256, U256);
+    }
+
+    #[test]
+    fn from_hex_str_wide() {
+        type I512 = Signed<512, 8>;
+        let value = I512::ONE.wrapping_shl(300);
+        for value in [value, -value, I512::MIN, I512::MAX] {
+            assert_eq!(I512::from_hex_str(&value.to_hex_string()), Ok(value));
+        }
+        for value in [
+            format!("0x{:x}", I512::MIN.unsigned_abs()),
+            format!("-0x{:x}", Uint::<512, 8>::MAX),
+            format!("0x1{}", "0".repeat(128)),
+        ] {
+            assert_eq!(I512::from_hex_str(&value), Err(ParseSignedError::IntegerOverflow));
+        }
+    }
+
+    #[test]
+    fn from_hex_str_padded() {
+        assert_eq!(I256::from_hex_str(&format!("0x{}1", "0".repeat(64))), Ok(I256::ONE));
     }
 
     #[test]
@@ -950,6 +1004,37 @@ mod tests {
         run_test!(I160, U160);
         run_test!(I192, U192);
         run_test!(I256, U256);
+    }
+
+    #[test]
+    fn bit_shift_overflow() {
+        // Regression: the overflow check used a hardcoded `256` instead of the type's own
+        // `BITS`, so for every width below 256 a shift by `BITS..256` silently reported no
+        // overflow. `checked_shl`/`checked_shr` then returned `Some(ZERO)` instead of `None`,
+        // unlike `Uint` and the Rust primitives.
+        macro_rules! run_test {
+            ($i_struct:ty) => {
+                let bits = <$i_struct>::BITS;
+
+                assert_eq!(<$i_struct>::ONE.overflowing_shl(bits), (<$i_struct>::ZERO, true));
+                assert_eq!(<$i_struct>::ONE.checked_shl(bits), None);
+                assert_eq!(<$i_struct>::MINUS_ONE.overflowing_shr(bits), (<$i_struct>::ZERO, true));
+                assert_eq!(<$i_struct>::MINUS_ONE.checked_shr(bits), None);
+
+                // A shift by one less than the width is still in range.
+                assert!(!<$i_struct>::ONE.overflowing_shl(bits - 1).1);
+                assert!(<$i_struct>::ONE.checked_shl(bits - 1).is_some());
+                assert!(!<$i_struct>::MINUS_ONE.overflowing_shr(bits - 1).1);
+                assert!(<$i_struct>::MINUS_ONE.checked_shr(bits - 1).is_some());
+            };
+        }
+
+        run_test!(I8);
+        run_test!(I24);
+        run_test!(I64);
+        run_test!(I128);
+        run_test!(I160);
+        run_test!(I256);
     }
 
     #[test]
