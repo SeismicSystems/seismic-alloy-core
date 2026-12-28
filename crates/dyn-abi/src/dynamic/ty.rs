@@ -270,7 +270,7 @@ impl DynSolType {
                 DynSolValue::FixedArray(v) if v.len() == *size && v.iter().all(|v| t.matches(v))
             ),
             Self::Tuple(types) => {
-                matches!(value, as_tuple!(DynSolValue tuple) if zip(types, tuple).all(|(t, v)| t.matches(v)))
+                matches!(value, as_tuple!(DynSolValue tuple) if types.len() == tuple.len() && zip(types, tuple).all(|(t, v)| t.matches(v)))
             }
             #[cfg(feature = "eip712")]
             Self::CustomStruct { name: _, prop_names, tuple } => {
@@ -281,7 +281,7 @@ impl DynSolType {
                         && tuple.len() == t.len()
                         && zip(tuple, t).all(|(a, b)| a.matches(b))
                 } else if let DynSolValue::Tuple(v) = value {
-                    zip(v, tuple).all(|(v, t)| t.matches(v))
+                    v.len() == tuple.len() && zip(v, tuple).all(|(v, t)| t.matches(v))
                 } else {
                     false
                 }
@@ -790,7 +790,7 @@ impl DynSolType {
 mod tests {
     use super::*;
     use alloc::string::ToString;
-    use alloy_primitives::{Address, hex};
+    use alloy_primitives::{Address, U256, hex};
 
     #[test]
     fn dynamically_encodes() {
@@ -816,6 +816,33 @@ mod tests {
         let mut enc = crate::Encoder::default();
         DynSolValue::encode_seq_to(val.as_fixed_seq().unwrap(), &mut enc);
         assert_eq!(enc.finish(), vec![word1, word2]);
+    }
+
+    #[test]
+    fn test_function_packed_encoding_size() {
+        use alloy_primitives::Function;
+
+        let addr = Address::repeat_byte(0x01);
+        let val_addr = DynSolValue::Address(addr);
+        assert_eq!(val_addr.abi_packed_encoded_size(), 20);
+        assert_eq!(val_addr.abi_encode_packed().len(), val_addr.abi_packed_encoded_size());
+
+        let func = Function::from((addr, [0x02; 4]));
+        let val_func = DynSolValue::Function(func);
+        assert_eq!(val_func.abi_packed_encoded_size(), 24);
+        assert_eq!(val_func.abi_encode_packed().len(), val_func.abi_packed_encoded_size());
+
+        let val_array = DynSolValue::Array(vec![val_func.clone(), val_func]);
+        assert_eq!(val_array.abi_packed_encoded_size(), 64);
+        assert_eq!(val_array.abi_encode_packed().len(), val_array.abi_packed_encoded_size());
+    }
+
+    #[test]
+    fn tuple_matches_rejects_short_values() {
+        let ty = DynSolType::Tuple(vec![DynSolType::Uint(256), DynSolType::Bool]);
+        let value = DynSolValue::Tuple(vec![DynSolValue::Uint(U256::ZERO, 256)]);
+
+        assert!(!ty.matches(&value));
     }
 
     // also tests the type name parser
@@ -1186,6 +1213,25 @@ re-enc: {re_enc}
     }
 
     #[test]
+    fn nested_zst_array_dos() {
+        let my_type: DynSolType = "(uint256,()[])".parse().unwrap();
+        let value = my_type.abi_decode_params(&hex!(
+            "
+            0000000000000000000000000000000000000000000000000000000000000001
+            0000000000000000000000000000000000000000000000000000000000000040
+            00000000000000000000000000000000000000000000000000000000FFFFFFFF
+            "
+        ));
+        assert_eq!(
+            value,
+            Ok(DynSolValue::Tuple(vec![
+                DynSolValue::Uint(U256::from(1), 256),
+                DynSolValue::Array(vec![])
+            ]))
+        );
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore = "takes too long")]
     fn recursive_dos() {
         // https://github.com/alloy-rs/core/issues/490
@@ -1361,15 +1407,28 @@ expected: {expected}",
             1111111111111111111111111111111111111111,\
             2222222222222222222222222222222222222222\
         ]", "
-            0000000000000000000000001111111111111111111111111111111111111111
-            0000000000000000000000002222222222222222222222222222222222222222
+            1111111111111111111111111111111111111111000000000000000000000000
+            2222222222222222222222222222222222222222000000000000000000000000
         "),
         fbytes_5("bytes20[2]", "[\
             1111111111111111111111111111111111111111,\
             2222222222222222222222222222222222222222\
         ]", "
-            0000000000000000000000001111111111111111111111111111111111111111
-            0000000000000000000000002222222222222222222222222222222222222222
+            1111111111111111111111111111111111111111000000000000000000000000
+            2222222222222222222222222222222222222222000000000000000000000000
+        "),
+        fbytes_6("bytes1[2]", "[12, 34]", "
+            1200000000000000000000000000000000000000000000000000000000000000
+            3400000000000000000000000000000000000000000000000000000000000000
+        "),
+
+        int_array_1("int8[]", "[-1, 1]", "
+            ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+            0000000000000000000000000000000000000000000000000000000000000001
+        "),
+        int_array_2("int16[2]", "[-2, 3]", "
+            fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe
+            0000000000000000000000000000000000000000000000000000000000000003
         "),
 
         dynamic_array_of_addresses("address[]", "[\

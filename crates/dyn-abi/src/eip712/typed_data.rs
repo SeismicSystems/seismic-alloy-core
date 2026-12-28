@@ -188,7 +188,9 @@ impl TypedData {
     /// [`encodeData`]: https://eips.ethereum.org/EIPS/eip-712#definition-of-encodedata
     pub fn encode_data(&self) -> Result<Vec<u8>> {
         let s = self.coerce()?;
-        Ok(self.resolver.encode_data(&s)?.unwrap())
+        self.resolver
+            .encode_data(&s)?
+            .ok_or_else(|| crate::Error::custom("EIP-712 primary type must be a struct"))
     }
 
     /// Calculate the [`encodeType`] for this value.
@@ -316,6 +318,44 @@ mod tests {
             hex::encode(&hash[..]),
             "8d4a3f4082945b7879e2b55f181c31a77c8c0a464b70669458abbaaf99de4c38",
         );
+    }
+
+    #[test]
+    fn referenced_type_name_order() {
+        let typed_data: TypedData = serde_json::from_value(json!({
+            "types": {
+                "EIP712Domain": [{ "name": "name", "type": "string" }],
+                "P": [{ "name": "a", "type": "A" }, { "name": "b", "type": "A$" }],
+                "A": [{ "name": "x", "type": "uint256" }],
+                "A$": [{ "name": "y", "type": "uint256" }]
+            },
+            "primaryType": "P",
+            "domain": { "name": "x" },
+            "message": { "a": { "x": 1 }, "b": { "y": 2 } }
+        }))
+        .unwrap();
+
+        // Sort names, where A precedes A$, rather than encodings, where A$(...) precedes A(...).
+        // The primary type stays first even though its name sorts after both dependencies.
+        let encoded = "P(A a,A$ b)A(uint256 x)A$(uint256 y)";
+        assert_eq!(typed_data.encode_type().unwrap(), encoded);
+    }
+
+    #[test]
+    fn primitive_primary_type_returns_error() {
+        let json = json!({
+            "types": {
+                "EIP712Domain": [],
+                "uint256": []
+            },
+            "primaryType": "uint256",
+            "domain": {},
+            "message": "1"
+        });
+
+        let typed_data: TypedData = serde_json::from_value(json).unwrap();
+
+        assert!(typed_data.hash_struct().is_err());
     }
 
     #[test]
