@@ -102,6 +102,9 @@ impl Drop for GitPatcher<'_> {
 
 fn parse_file(path: &Path) -> Result<File, Box<dyn core::error::Error>> {
     let solidity = fs::read_to_string(path)?;
+    // The Rust lexer rejects a literal immediately following an unknown prefix.
+    // Solidity hex literals use the same two tokens with or without the space.
+    let solidity = solidity.replace("hex\"", "hex \"");
     syn::parse_str(&solidity).map_err(Into::into)
 }
 
